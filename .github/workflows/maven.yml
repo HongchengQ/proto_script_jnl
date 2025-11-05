@@ -9,14 +9,21 @@
 name: Java CI with Maven
 
 on:
+  workflow_dispatch: ~
   push:
     paths:
       - "**.java"
+      - "pom.xml"
+      - ".github/workflows/**"
     branches: [ "*" ]
   pull_request:
     paths:
       - "**.java"
+      - "pom.xml"
+      - ".github/workflows/**"
     branches: [ "*" ]
+
+
 
 jobs:
   build:
