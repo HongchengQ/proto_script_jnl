@@ -1,5 +1,6 @@
 package cn.hongchengq.proto_script_jnl;
 
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.BufferedWriter;
@@ -78,12 +79,15 @@ public class Split {
                 List<String> importMessage = topFloorMessage.needImportMessage;
                 topFloorMessage.needImportMessage = new ArrayList<>(new LinkedHashSet<>(importMessage));
 
-                // 有cmdId 并且名称是全大写未解混淆的proto
-                if (topFloorMessage.cmdId != 0 && topFloorMessage.name.matches("[A-Z]+"))
-                    continue;
-                // 无cmdId 并且不在全局需要import的记录中
-                if (topFloorMessage.cmdId == 0 && !allImportMessages.contains(topFloorMessage.name))
-                    continue;
+                // name含Bin的为数据结构，不需要跳过
+                if (!topFloorMessage.name.contains("Bin")) {
+                    // 有cmdId 并且名称是全大写未解混淆的proto
+                    if (topFloorMessage.cmdId != 0 && topFloorMessage.name.matches("[A-Z]+"))
+                        continue;
+                    // 无cmdId 并且不在全局需要import的记录中
+                    if (topFloorMessage.cmdId == 0 && !allImportMessages.contains(topFloorMessage.name))
+                        continue;
+                }
 
                 // 创建 proto 文件
                 createProtoFile(topFloorMessage);
@@ -195,6 +199,11 @@ public class Split {
             if (trimmedLine.startsWith(ConstProtoType.getDumpedCmdId() + " ")) {
                 Integer CmdId = extractCmdId(trimmedLine); // 提取 CmdId
                 lastCmdId = Objects.requireNonNullElse(CmdId, 0);
+            } else if (trimmedLine.startsWith(ConstProtoType.getDumpedCmdId2() + " ") ||
+                    trimmedLine.startsWith(ConstProtoType.getDumpedCmdId()) ||
+                    trimmedLine.startsWith(ConstProtoType.getDumpedCmdId2())
+            ) {
+                log.warn("不正确的CmdId注释:{}，请注意大小写与空格；正确格式:{}",trimmedLine , ConstProtoType.getDumpedCmdId() + " 666");
             }
 
             // 构建 messages
@@ -329,10 +338,7 @@ public class Split {
                     customType = mapValueType;
                 }
             }
-        } else if (customType.equals("google")) {
-            // todo
-            // google.protobuf.Any data = 3;
-            // 这行会被识别为 google
+        } else if (customType.contains(".")) {
             return null;
         }
 
@@ -434,6 +440,11 @@ public class Split {
     }
 
     private static void createProtoFile(TopFloorMessagesData proto) {
+        // 抽样检测
+        if (proto.name.equals("UpdateAbilityCreatedMovingPlatformNotify")) {
+            log.info("抽样检测:\n{}", proto);
+        }
+
         String fileName = outputProtoDirectory + File.separator + proto.name + ".proto";
 
         try (BufferedWriter writer = Files.newBufferedWriter(Paths.get(fileName))) {
@@ -451,9 +462,12 @@ public class Split {
 
             // 写入需要 import 的 message 定义
             for (String importMessage : proto.needImportMessage) {
-                writer.write("import \"" + importMessage + ".proto\"" + ";");
-                // 确保每个message定义后都有空行分隔
-                writer.newLine();
+                // 防止导入自身
+                if (!importMessage.equals(proto.name)) {
+                    writer.write("import \"" + importMessage + ".proto\"" + ";");
+                    // 确保每个message定义后都有空行分隔
+                    writer.newLine();
+                }
             }
             // 添加空行分隔
             writer.newLine();
@@ -497,6 +511,7 @@ public class Split {
      * proto 输出信息数据
      * 这里的数据将写入输出文件
      */
+    @ToString
     private static class TopFloorMessagesData {
         String name;                                                                // 输出文件名
         int cmdId = 0;                                                              // CmdId

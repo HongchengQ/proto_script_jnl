@@ -18,6 +18,8 @@ public class ConstProtoType {
     private static final String mapType = "map";
     @Getter
     private static final String dumpedCmdId = "// CmdId:";
+    @Getter
+    private static final String dumpedCmdId2 = "// CmdID:";
 
     /**
      * 获取所有可以嵌套和被嵌套的类型
