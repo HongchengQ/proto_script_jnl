@@ -15,6 +15,8 @@ public class ConstProtoType {
     @Getter
     private static final List<String> FieldType = Arrays.asList("bool", "string", "uint32", "uint64", "int32", "int64", "float", "double", "bytes", "fixed32", "fixed64", "sfixed32", "sfixed64");
     @Getter
+    private static final String optionalType = "optional";
+    @Getter
     private static final String mapType = "map";
     @Getter
     private static final String dumpedCmdId = "// CmdId:";
@@ -30,6 +32,7 @@ public class ConstProtoType {
 
     /**
      * 获取系统定义的字段类型
+     *
      * @return
      */
     public static List<String> getConstFieldType() {
@@ -51,6 +54,7 @@ public class ConstProtoType {
 
     /**
      * 获取系统定义的所有类型
+     *
      * @return
      */
     public static List<String> getAllConstTypes() {

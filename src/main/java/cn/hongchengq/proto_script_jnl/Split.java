@@ -28,6 +28,7 @@ public class Split {
 
     /**
      * 入口方法
+     *
      * @param replaceFilePath Replace后传入的路径
      */
     public static void start(String replaceFilePath) {
@@ -44,6 +45,9 @@ public class Split {
                 // 删除输出目录下的所有内容
                 Tools.deleteDirectoryContents((Paths.get(outputProtoDirectory)));
             }
+
+            Files.createDirectories(Paths.get(outputProtoDirectory + File.separator + "v1" ));
+            Files.createDirectories(Paths.get(outputProtoDirectory + File.separator + "v2" ));
 
             headerLines.add("// Game Version: " + Config.getConfig().gameVersion + "\n");
 
@@ -90,7 +94,8 @@ public class Split {
                 }
 
                 // 创建 proto 文件
-                createProtoFile(topFloorMessage);
+                createProtoFileV1(topFloorMessage);
+                createProtoFileV2(topFloorMessage);
             }
             log.info("Proto文件分割完成，共生成 {} 个文件，输出目录: {}", topFloorMessages.size(), outputProtoDirectory);
 
@@ -158,6 +163,7 @@ public class Split {
 
     /**
      * 解析 message 输出黑名单文件的每一行
+     *
      * @return 需要黑名单的 list (name/cmdId)
      */
     public static List<String> parseMessageBlackListFileLines() {
@@ -203,7 +209,7 @@ public class Split {
                     trimmedLine.startsWith(ConstProtoType.getDumpedCmdId()) ||
                     trimmedLine.startsWith(ConstProtoType.getDumpedCmdId2())
             ) {
-                log.warn("不正确的CmdId注释:{}，请注意大小写与空格；正确格式:{}",trimmedLine , ConstProtoType.getDumpedCmdId() + " 666");
+                log.warn("不正确的CmdId注释:{}，请注意大小写与空格；正确格式:{}", trimmedLine, ConstProtoType.getDumpedCmdId() + " 666");
             }
 
             // 构建 messages
@@ -280,6 +286,7 @@ public class Split {
 
     /**
      * 提取类型后面的名称
+     *
      * @param line 行
      * @param type 前往下面的方法查看 cn.hongchengq.ConstProtoType#getNestingType()
      * @return 类型后面的名称 如: GetPlayerTokenReq/Retcode
@@ -295,6 +302,7 @@ public class Split {
 
     /**
      * 提取需要导入的自定义类型
+     *
      * @param line 行
      * @return 需要导入的自定义类型
      */
@@ -338,6 +346,17 @@ public class Split {
                     customType = mapValueType;
                 }
             }
+        } else if (customType.equals(ConstProtoType.getOptionalType())) {
+            // 处理 optional 类型
+            Pattern optionalPattern = Pattern.compile("optional\\s+([\\w_]+)");
+            Matcher optionalMatcher = optionalPattern.matcher(line);
+            if (optionalMatcher.find()) {
+                String optionalType = optionalMatcher.group(1);
+                // 检查是否为自定义类型（非基本类型）
+                if (!ConstProtoType.getSimpleType().contains(optionalType)) {
+                    customType = optionalType;
+                }
+            }
         } else if (customType.contains(".")) {
             return null;
         }
@@ -353,6 +372,7 @@ public class Split {
     /**
      * 提取 CmdId 后面的数字
      * 目标行示例: // CmdId: 46
+     *
      * @param line 行
      * @return CmdId
      */
@@ -439,13 +459,236 @@ public class Split {
         return map;
     }
 
-    private static void createProtoFile(TopFloorMessagesData proto) {
+    /**
+     * 递归收集所有依赖的message定义
+     *
+     * @param messageName 当前message名称
+     * @param visited     已访问的消息集合（防止循环依赖）
+     * @return 所有依赖的message定义行列表
+     */
+    private static List<String> collectDependencies(String messageName, Set<String> visited) {
+        List<String> dependencies = new ArrayList<>();
+
+        // 防止循环依赖
+        if (visited.contains(messageName)) {
+            return dependencies;
+        }
+        visited.add(messageName);
+
+        // 查找对应的TopFloorMessagesData
+        TopFloorMessagesData currentMessage = topFloorMessages.stream()
+                .filter(msg -> msg.name.equals(messageName))
+                .findFirst()
+                .orElse(null);
+
+        if (currentMessage == null) {
+            log.warn("找不到message: {}", messageName);
+            return dependencies;
+        }
+
+        // 递归收集所有依赖
+        for (String dependencyName : currentMessage.needImportMessage) {
+            // 跳过自身
+            if (dependencyName.equals(messageName)) {
+                continue;
+            }
+
+            // 递归收集依赖的依赖
+            List<String> nestedDependencies = collectDependencies(dependencyName, visited);
+            dependencies.addAll(nestedDependencies);
+        }
+
+        // 添加当前message的定义
+        dependencies.addAll(currentMessage.lines);
+
+        return dependencies;
+    }
+
+    /**
+     * 对依赖列表进行拓扑排序，解决循环依赖问题
+     *
+     * @param messageNames 需要排序的消息名称列表
+     * @return 排序后的消息名称列表
+     */
+    private static List<String> topologicalSort(List<String> messageNames) {
+        // 构建依赖图
+        Map<String, Set<String>> graph = new HashMap<>();
+        Map<String, Integer> inDegree = new HashMap<>();
+
+        // 初始化
+        for (String name : messageNames) {
+            graph.put(name, new HashSet<>());
+            inDegree.put(name, 0);
+        }
+
+        // 构建依赖关系
+        for (String name : messageNames) {
+            TopFloorMessagesData msg = topFloorMessages.stream()
+                    .filter(m -> m.name.equals(name))
+                    .findFirst()
+                    .orElse(null);
+
+            if (msg != null) {
+                for (String dep : msg.needImportMessage) {
+                    if (messageNames.contains(dep) && !dep.equals(name)) {
+                        graph.get(dep).add(name); // dep -> name
+                        inDegree.put(name, inDegree.get(name) + 1);
+                    }
+                }
+            }
+        }
+
+        // 拓扑排序
+        Queue<String> queue = new LinkedList<>();
+        List<String> result = new ArrayList<>();
+
+        // 将入度为0的节点加入队列
+        for (Map.Entry<String, Integer> entry : inDegree.entrySet()) {
+            if (entry.getValue() == 0) {
+                queue.offer(entry.getKey());
+            }
+        }
+
+        while (!queue.isEmpty()) {
+            String current = queue.poll();
+            result.add(current);
+
+            // 更新相邻节点的入度
+            for (String neighbor : graph.get(current)) {
+                inDegree.put(neighbor, inDegree.get(neighbor) - 1);
+                if (inDegree.get(neighbor) == 0) {
+                    queue.offer(neighbor);
+                }
+            }
+        }
+
+        // 检查是否存在循环依赖
+        if (result.size() != messageNames.size()) {
+            log.debug("检测到循环依赖，将按原有顺序处理,messageNames:{}", messageNames);
+            return messageNames;
+        }
+
+        return result;
+    }
+
+    private static void createProtoFileV2(TopFloorMessagesData proto) {
         // 抽样检测
         if (proto.name.equals("UpdateAbilityCreatedMovingPlatformNotify")) {
             log.info("抽样检测:\n{}", proto);
         }
 
-        String fileName = outputProtoDirectory + File.separator + proto.name + ".proto";
+        String fileName = outputProtoDirectory + File.separator + "v2" + File.separator + proto.name + ".proto";
+
+        try (BufferedWriter writer = Files.newBufferedWriter(Paths.get(fileName))) {
+            writer.write("// " + Main.PROJECT_ADDRESS + "\n");
+            writer.write("// usedTime: " + Main.usedTime + "\n");
+            writer.newLine();
+
+            // 写入头部信息
+            for (String headerLine : headerLines) {
+                writer.write(headerLine);
+                writer.newLine();
+            }
+            // 添加空行分隔
+            writer.newLine();
+
+            // 收集所有需要的依赖message名称
+            Set<String> allDependencies = new HashSet<>(proto.needImportMessage);
+
+            // 递归收集所有间接依赖
+            Set<String> visited = new HashSet<>();
+            visited.add(proto.name); // 防止包含自身
+
+            for (String dependencyName : new ArrayList<>(allDependencies)) {
+                List<String> nestedDeps = collectDependencies(dependencyName, visited);
+                // 从nestedDeps中提取message名称
+                for (String line : nestedDeps) {
+                    String trimmedLine = line.trim();
+                    for (String nestingType : ConstProtoType.getConstNestingType()) {
+                        if (trimmedLine.startsWith(nestingType + " ")) {
+                            String depName = extractTypeName(trimmedLine, nestingType);
+                            if (depName != null && !depName.equals(proto.name)) {
+                                allDependencies.add(depName);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 对依赖进行拓扑排序
+            List<String> sortedDependencies = topologicalSort(new ArrayList<>(allDependencies));
+
+            // 写入依赖的message定义
+            Set<String> writtenMessages = new HashSet<>();
+            for (String dependencyName : sortedDependencies) {
+                // 跳过自身
+                if (dependencyName.equals(proto.name)) {
+                    continue;
+                }
+
+                // 防止重复写入
+                if (writtenMessages.contains(dependencyName)) {
+                    continue;
+                }
+
+                TopFloorMessagesData dependencyMsg = topFloorMessages.stream()
+                        .filter(msg -> msg.name.equals(dependencyName))
+                        .findFirst()
+                        .orElse(null);
+
+                if (dependencyMsg != null) {
+                    // 写入依赖message的完整定义
+                    for (String line : dependencyMsg.lines) {
+                        writer.write(line);
+                        writer.newLine();
+                    }
+                    writer.newLine(); // 添加空行分隔
+                    writtenMessages.add(dependencyName);
+                }
+            }
+
+            boolean isWriteToTopOfMessage = false;
+            boolean isWriteToTopOfCmdId = false;
+
+            // 写入目标消息定义
+            for (String messageLine : proto.lines) {
+                if (proto.cmdId != 0 && isWriteToTopOfMessage && !isWriteToTopOfCmdId) {
+                    // 后面要使用的数字 判断是否需要加入 allow_alias 用
+                    List<Integer> writeTheNumbers = new ArrayList<>();
+                    writeTheNumbers.add(0);
+                    writeTheNumbers.add(proto.cmdId);
+                    if (!proto.filedMagicNumberMap.isEmpty())
+                        writeTheNumbers.add(1);
+
+                    writer.write("\tenum CmdId {\n");
+                    if (Tools.hasDuplicates(writeTheNumbers)) {
+                        // enum 有重复项
+                        writer.write("\t\toption allow_alias = true;\n");
+                    }
+                    writer.write("\t\tNONE = 0;\n");
+                    writer.write("\t\tCMD_ID = " + proto.cmdId + ";\n");
+                    if (!proto.filedMagicNumberMap.isEmpty())
+                        writer.write("\t\tIS_XOR_VALUE_FIELDS = " + 1 + ";\n");
+                    writer.write("\t}");
+                    writer.newLine();
+                    isWriteToTopOfCmdId = true;
+                }
+                writer.write(messageLine);
+                writer.newLine();
+                isWriteToTopOfMessage = true;
+            }
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static void createProtoFileV1(TopFloorMessagesData proto) {
+        // 抽样检测
+        if (proto.name.equals("UpdateAbilityCreatedMovingPlatformNotify")) {
+            log.info("抽样检测:\n{}", proto);
+        }
+
+        String fileName = outputProtoDirectory + File.separator + "v1" + File.separator + proto.name + ".proto";
 
         try (BufferedWriter writer = Files.newBufferedWriter(Paths.get(fileName))) {
             writer.write("// " + Main.PROJECT_ADDRESS + "\n");
@@ -507,6 +750,7 @@ public class Split {
         }
     }
 
+
     /**
      * proto 输出信息数据
      * 这里的数据将写入输出文件
@@ -518,8 +762,9 @@ public class Split {
         List<String> lines = new ArrayList<>();                                     // 自身包含的行
         List<String> needImportMessage = new ArrayList<>();                         // 需要import的message
         List<String> extraNestedMessagesName = new ArrayList<>();                   // 自身额外嵌套类的name
-//        List<topFloorMessagesMetadata> extraNestedMessages = new ArrayList<>();     // 自身额外嵌套类 暂时用不到
+        //        List<topFloorMessagesMetadata> extraNestedMessages = new ArrayList<>();     // 自身额外嵌套类 暂时用不到
         List<FiledMagicNumberMap> filedMagicNumberMap = new ArrayList<>();
+
         static class FiledMagicNumberMap {
             int filedId;
             String magicNumber1;
